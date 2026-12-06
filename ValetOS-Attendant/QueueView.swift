@@ -39,7 +39,14 @@ struct QueueView: View {
             await runner.run { try await store.refreshQueue() }
         }
         .task {
+            // Load once (showing any error), then keep the queue fresh while this screen is open.
+            // SwiftUI cancels this task when the screen goes away, which ends the loop.
             await runner.run { try await store.refreshQueue() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                if Task.isCancelled { break }
+                try? await store.refreshQueue()
+            }
         }
         .alert("Already accepted", isPresented: $showConflict) {
             Button("OK", role: .cancel) {}
@@ -168,17 +175,17 @@ struct QueueView: View {
 
     // MARK: Demo control
 
-    /// Stand-in for the customer's phone. In live mode it calls the real public endpoint with the
-    /// ticket token from check-in, so the request then arrives through the real queue.
+    /// Fallback for testing without a second device. With the Customer app connected, customers
+    /// request their own vehicle and it arrives here through the queue, so this stays out of the way.
     @ViewBuilder
     private var demoControl: some View {
         if store.status == .parked {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Demo only")
+                Text(store.isLive ? "No Customer app running?" : "Demo only")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.inkSecondary)
                 Text(store.isLive
-                     ? "The customer's phone would call the public ticket endpoint. Simulate that for \(store.vehicle.title)."
+                     ? "Customers request their car from the Customer app (scan the ticket QR). To test without it, simulate that request for \(store.vehicle.title)."
                      : "In the real app, this request comes from the customer's phone. Simulate one for \(store.vehicle.title).")
                     .font(.footnote)
                     .foregroundStyle(Color.inkSecondary)

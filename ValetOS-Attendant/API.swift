@@ -67,6 +67,13 @@ struct CustomerRequestResponse: Decodable {
     let requestId: String
 }
 
+struct PaymentResponse: Decodable {
+    let paymentId: String
+    let amountMinor: Int
+    let currency: String
+    let paymentStatus: String
+}
+
 struct RetrievalRequestDTO: Decodable, Identifiable {
     struct SessionPart: Decodable {
         struct VehiclePart: Decodable {
@@ -161,6 +168,34 @@ struct APIClient {
 
     func accept(requestId: String) async throws -> RetrievalRequestDTO {
         try decode(await send("POST", "/retrieval-requests/\(requestId)/accept"))
+    }
+
+    func startRetrieval(requestId: String) async throws {
+        _ = try await send("POST", "/retrieval-requests/\(requestId)/start")
+    }
+
+    func markReady(requestId: String) async throws {
+        _ = try await send("POST", "/retrieval-requests/\(requestId)/ready")
+    }
+
+    /// The amount is decided by the server from the location's rate; the app never sends one.
+    /// `idempotencyKey` stays the same for retries, so a double tap cannot record two payments.
+    func recordPayment(sessionId: String, method: PaymentMethod, idempotencyKey: String) async throws -> PaymentResponse {
+        struct Body: Encodable {
+            let sessionId: String
+            let method: String
+            let idempotencyKey: String
+        }
+        let body = Body(sessionId: sessionId, method: method.apiValue, idempotencyKey: idempotencyKey)
+        return try decode(await send("POST", "/payments/offline", body: try JSONEncoder().encode(body)))
+    }
+
+    func handoff(sessionId: String, verification: String) async throws {
+        struct Body: Encodable { let verification: String }
+        _ = try await send(
+            "POST", "/sessions/\(sessionId)/handoff",
+            body: try JSONEncoder().encode(Body(verification: verification))
+        )
     }
 
     // Public customer endpoint (no bearer token). The demo button uses this to stand in for the

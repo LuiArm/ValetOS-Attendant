@@ -4,6 +4,7 @@ import SwiftUI
 struct RetrievalTaskView: View {
     @Environment(SessionStore.self) private var store
     @Environment(Router.self) private var router
+    @State private var runner = ActionRunner()
 
     private var chip: ChipSpec {
         if store.status == .retrievalRequested {
@@ -60,18 +61,13 @@ struct RetrievalTaskView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card(padding: 16)
-
-                if store.isLive {
-                    Text("Accepting this request was saved on the server. Marking retrieving, ready, payment and handoff update this app only for now; their server endpoints aren't built yet.")
-                        .font(.footnote)
-                        .foregroundStyle(Color.inkSecondary)
-                }
             }
             .padding(20)
         }
         .background(Color.appBackground)
         .navigationTitle("Retrieval task")
         .navigationBarTitleDisplayMode(.inline)
+        .errorAlert(runner)
         .safeAreaInset(edge: .bottom) {
             actionButton
                 .padding(.horizontal, 20)
@@ -108,11 +104,21 @@ struct RetrievalTaskView: View {
     private var actionButton: some View {
         switch store.status {
         case .retrievalRequested:
-            Button("Mark retrieving") { store.markRetrieving() }
-                .buttonStyle(PrimaryButtonStyle())
+            Button {
+                Task { await runner.run { try await store.markRetrieving() } }
+            } label: {
+                if runner.isWorking { ProgressView().tint(.white) } else { Text("Mark retrieving") }
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            .disabled(runner.isWorking)
         case .retrieving:
-            Button("Mark ready for pickup") { store.markReady() }
-                .buttonStyle(PrimaryButtonStyle(fill: .brandTeal))
+            Button {
+                Task { await runner.run { try await store.markReady() } }
+            } label: {
+                if runner.isWorking { ProgressView().tint(.white) } else { Text("Mark ready for pickup") }
+            }
+            .buttonStyle(PrimaryButtonStyle(fill: .brandTeal))
+            .disabled(runner.isWorking)
         case .readyForPickup:
             Button("Continue to handoff") { router.push(.handoff) }
                 .buttonStyle(PrimaryButtonStyle())

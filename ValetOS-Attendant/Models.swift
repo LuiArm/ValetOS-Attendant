@@ -57,6 +57,15 @@ enum PaymentMethod: String {
     case cash = "cash"
     case cardTerminal = "card terminal"
     case digital = "digital payment"
+
+    /// The value the server's API expects.
+    var apiValue: String {
+        switch self {
+        case .cash: return "CASH"
+        case .cardTerminal: return "CARD_TERMINAL"
+        case .digital: return "DIGITAL"
+        }
+    }
 }
 
 struct ActivityEntry: Identifiable {
@@ -93,8 +102,9 @@ final class Router {
 ///   and the "simulate customer request" button call the real API. Local state mirrors the result.
 /// - Offline demo: no token. Everything stays on the device with sample data.
 ///
-/// Still local in both modes (the API endpoints don't exist yet): mark retrieving, mark ready,
-/// payment recording, and handoff.
+/// Every step of the attendant flow now has a server endpoint: check-in, parking, the queue, accept,
+/// mark retrieving, mark ready, offline payment, and handoff. The Customer app is the only
+/// thing not connected yet.
 @Observable
 final class SessionStore {
     var status: OperationalStatus = .none
@@ -111,8 +121,12 @@ final class SessionStore {
     var settings = ServerSettings()
     var sessionId: String?
     var ticketToken: String?
+    /// The customer's ticket link from check-in. This is what the QR code encodes.
+    var ticketUrl: String?
     var locationId: String?
     var activeRequestId: String?
+    // Reused if the attendant retries recording a payment for the same session.
+    var paymentKey = UUID().uuidString
     var serverQueue: [RetrievalRequestDTO] = []
 
     static let sampleTicketNumber = "V-2026-001234"
@@ -138,6 +152,7 @@ final class SessionStore {
     func checkIn(customer: Customer, vehicle: Vehicle, notes: String) async throws {
         var newSessionId: String?
         var newToken: String?
+        var newUrl: String?
         var newNumber = SessionStore.sampleTicketNumber
 
         if isLive {
@@ -147,12 +162,15 @@ final class SessionStore {
             newNumber = response.ticketNumber
             // The customer's secret is the last path segment of the ticket link.
             newToken = URL(string: response.ticketUrl)?.lastPathComponent
+            newUrl = response.ticketUrl
         }
 
         sessionId = newSessionId
         ticketToken = newToken
+        ticketUrl = newUrl
         ticketNumber = newNumber
         activeRequestId = nil
+        paymentKey = UUID().uuidString
 
         self.customer = customer
         self.vehicle = vehicle
@@ -241,6 +259,8 @@ final class SessionStore {
         if !isCurrent {
             sessionId = request.sessionId
             ticketToken = nil
+            ticketUrl = nil
+            paymentKey = UUID().uuidString
             notes = ""
             payment = .unpaid
             paymentMethod = nil
@@ -272,27 +292,67 @@ final class SessionStore {
         log("Accepted by Jordan R.")
     }
 
-    // MARK: Local-only steps (server endpoints not built yet)
+    // MARK: Retrieval, payment and handoff
+    // Live mode calls the server first and only updates the screen once it accepts the change,
+    // so the app never shows a state the server refused. Offline demo just updates locally.
 
-    func markRetrieving() {
+    /// POST /retrieval-requests/:id/start
+    @MainActor
+    func markRetrieving() async throws {
+        if isLive {
+            try await api.startRetrieval(requestId: try requireRequestId())
+        }
         status = .retrieving
         log("Marked retrieving")
     }
 
-    func markReady() {
+    /// POST /retrieval-requests/:id/ready (the server then notifies the customer)
+    @MainActor
+    func markReady() async throws {
+        if isLive {
+            try await api.markReady(requestId: try requireRequestId())
+        }
         status = .readyForPickup
         log("Ready for pickup, customer notified")
     }
 
-    func recordPayment(_ method: PaymentMethod) {
+    /// POST /payments/offline
+    @MainActor
+    func recordPayment(_ method: PaymentMethod) async throws {
+        if isLive {
+            _ = try await api.recordPayment(
+                sessionId: try requireSessionId(),
+                method: method,
+                idempotencyKey: paymentKey
+            )
+        }
         paymentMethod = method
         payment = .paid
         log("Payment recorded (\(method.rawValue))")
     }
 
-    func completeHandoff() {
+    /// POST /sessions/:id/handoff. `verification` is the server's value: TICKET_QR, TICKET_NUMBER or PHOTO_ID.
+    @MainActor
+    func completeHandoff(verification: String) async throws {
+        if isLive {
+            try await api.handoff(sessionId: try requireSessionId(), verification: verification)
+        }
         status = .completed
         log("Handoff confirmed")
+    }
+
+    private func requireRequestId() throws -> String {
+        guard let activeRequestId else {
+            throw APIError.message("No active retrieval request. Accept one from the queue first.")
+        }
+        return activeRequestId
+    }
+
+    private func requireSessionId() throws -> String {
+        guard let sessionId else {
+            throw APIError.message("This vehicle isn't linked to a server session. Check in again while connected.")
+        }
+        return sessionId
     }
 
     func reset() {
@@ -304,8 +364,10 @@ final class SessionStore {
         activity = []
         sessionId = nil
         ticketToken = nil
+        ticketUrl = nil
         activeRequestId = nil
         serverQueue = []
+        paymentKey = UUID().uuidString
         ticketNumber = SessionStore.sampleTicketNumber
     }
 

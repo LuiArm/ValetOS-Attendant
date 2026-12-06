@@ -5,6 +5,7 @@ import CoreImage.CIFilterBuiltins
 struct TicketConfirmationView: View {
     @Environment(SessionStore.self) private var store
     @Environment(Router.self) private var router
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
@@ -28,12 +29,33 @@ struct TicketConfirmationView: View {
                     Text(store.ticketNumber)
                         .font(.title.weight(.bold))
                         .foregroundStyle(Color.brandNavy)
-                    QRCodeView(text: store.ticketNumber)
+                    QRCodeView(
+                        payload: store.ticketUrl ?? "valetos://ticket/\(store.ticketNumber)",
+                        name: store.ticketNumber
+                    )
                         .frame(width: 168, height: 168)
                     Text("Show this code or read the ticket number to the customer.")
                         .font(.footnote)
                         .foregroundStyle(Color.inkSecondary)
                         .multilineTextAlignment(.center)
+
+                    // Live mode only. Handy when the customer's phone can't scan (and in the simulator,
+                    // which has no camera): copy the link, then paste it into the Customer app.
+                    if let url = store.ticketUrl {
+                        HStack(spacing: 10) {
+                            Button {
+                                UIPasteboard.general.string = url
+                                copied = true
+                            } label: {
+                                Label(copied ? "Copied" : "Copy ticket link", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                            ShareLink(item: url) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .card(padding: 20)
@@ -76,10 +98,11 @@ struct TicketConfirmationView: View {
     }
 }
 
-/// Renders a QR code with CoreImage. The payload is a placeholder; the real app would encode
-/// the secure, revocable ticket URL (spec principle 6), never a database ID.
+/// Renders a QR code with CoreImage. In live mode the payload is the customer's real ticket link
+/// (secure and revocable, spec principle 6). Offline demo mode uses a placeholder.
 struct QRCodeView: View {
-    let text: String
+    let payload: String
+    let name: String
 
     var body: some View {
         if let image = makeImage() {
@@ -87,13 +110,13 @@ struct QRCodeView: View {
                 .interpolation(.none)
                 .resizable()
                 .scaledToFit()
-                .accessibilityLabel("QR code for ticket \(text)")
+                .accessibilityLabel("QR code for ticket \(name)")
         }
     }
 
     private func makeImage() -> UIImage? {
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data("valetos://ticket/\(text)".utf8)
+        filter.message = Data(payload.utf8)
         guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)) else {
             return nil
         }

@@ -5,6 +5,7 @@ struct HandoffView: View {
     @Environment(SessionStore.self) private var store
     @Environment(Router.self) private var router
     @State private var verification: Verification?
+    @State private var runner = ActionRunner()
 
     enum Verification: String, CaseIterable, Identifiable {
         case qr = "Scanned ticket QR code"
@@ -12,6 +13,15 @@ struct HandoffView: View {
         case photoID = "Photo ID checked"
 
         var id: String { rawValue }
+
+        /// The value the server's handoff endpoint expects.
+        var apiValue: String {
+            switch self {
+            case .qr: return "TICKET_QR"
+            case .number: return "TICKET_NUMBER"
+            case .photoID: return "PHOTO_ID"
+            }
+        }
     }
 
     private var paymentSatisfied: Bool {
@@ -47,14 +57,24 @@ struct HandoffView: View {
         .background(Color.appBackground)
         .navigationTitle("Handoff")
         .navigationBarTitleDisplayMode(.inline)
+        .errorAlert(runner)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                Button("Confirm handoff") {
-                    store.completeHandoff()
-                    router.popToRoot()
+                Button {
+                    guard let verification else { return }
+                    Task {
+                        await runner.run {
+                            // Live mode: POST /sessions/:id/handoff. The server re-checks that the
+                            // vehicle is ready and, by default, that payment was recorded.
+                            try await store.completeHandoff(verification: verification.apiValue)
+                            router.popToRoot()
+                        }
+                    }
+                } label: {
+                    if runner.isWorking { ProgressView().tint(.white) } else { Text("Confirm handoff") }
                 }
                 .buttonStyle(PrimaryButtonStyle(fill: .brandTeal))
-                .disabled(!canConfirm)
+                .disabled(!canConfirm || runner.isWorking)
 
                 if !canConfirm {
                     Text(blockedReason)
@@ -123,10 +143,16 @@ struct HandoffView: View {
 
             if store.payment == .unpaid {
                 HStack(spacing: 10) {
-                    Button("Record cash") { store.recordPayment(.cash) }
-                        .buttonStyle(SecondaryButtonStyle())
-                    Button("Record card terminal") { store.recordPayment(.cardTerminal) }
-                        .buttonStyle(SecondaryButtonStyle())
+                    Button("Record cash") {
+                        Task { await runner.run { try await store.recordPayment(.cash) } }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(runner.isWorking)
+                    Button("Record card terminal") {
+                        Task { await runner.run { try await store.recordPayment(.cardTerminal) } }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(runner.isWorking)
                 }
                 if store.requirePaymentBeforeHandoff {
                     Text("This location requires payment before handoff.")
